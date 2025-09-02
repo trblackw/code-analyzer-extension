@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body {
+      width: 350px;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      margin: 0;
+    }
+    
+    .header {
+      text-align: center;
+      margin-bottom: 20px;
+      padding-bottom: 10px;
+      border-bottom: 2px solid #e0e0e0;
+    }
+    
+    .header h1 {
+      margin: 0;
+      color: #333;
+      font-size: 18px;
+    }
+    
+    .analyze-btn {
+      background: #007bff;
+      color: white;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 14px;
+      width: 100%;
+      margin-bottom: 15px;
+    }
+    
+    .analyze-btn:hover {
+      background: #0056b3;
+    }
+    
+    .analyze-btn:disabled {
+      background: #ccc;
+      cursor: not-allowed;
+    }
+    
+    .results {
+      margin-top: 15px;
+    }
+    
+    .lang-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 8px 12px;
+      margin: 5px 0;
+      background: #f8f9fa;
+      border-radius: 4px;
+      border-left: 4px solid #007bff;
+    }
+    
+    .lang-name {
+      font-weight: 600;
+      color: #333;
+    }
+    
+    .lang-count {
+      color: #666;
+      font-family: monospace;
+    }
+    
+    .total {
+      margin-top: 15px;
+      padding: 12px;
+      background: #e8f4fd;
+      border-radius: 4px;
+      text-align: center;
+      font-weight: bold;
+      color: #0056b3;
+    }
+    
+    .loading {
+      text-align: center;
+      color: #666;
+      font-style: italic;
+    }
+    
+    .error {
+      color: #dc3545;
+      background: #f8d7da;
+      padding: 10px;
+      border-radius: 4px;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>🔍 Code Analyzer</h1>
+  </div>
+  
+  <button id="analyzeBtn" class="analyze-btn">Analyze Current Page</button>
+  
+  <div id="results" class="results"></div>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', async () => {
+      const analyzeBtn = document.getElementById('analyzeBtn');
+      const resultsDiv = document.getElementById('results');
+      
+      analyzeBtn.addEventListener('click', async () => {
+        console.log('Analyze button clicked');
+        analyzeBtn.disabled = true;
+        analyzeBtn.textContent = 'Analyzing...';
+        resultsDiv.innerHTML = '<div class="loading">Scanning code...</div>';
+        
+        try {
+          // Check if we have the required permissions
+          if (!chrome.tabs || !chrome.scripting) {
+            throw new Error('Missing required Chrome APIs. Please reload the extension.');
+          }
+          
+          // Get active tab
+          console.log('Getting active tab...');
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          console.log('Active tab:', tab);
+          
+          if (!tab || !tab.id) {
+            throw new Error('Could not find active tab');
+          }
+          
+          // Check if we can inject scripts into this tab
+          if (tab.url.startsWith('chrome://') || tab.url.startsWith('chrome-extension://') || tab.url.startsWith('moz-extension://')) {
+            throw new Error('Cannot analyze Chrome extension or browser pages');
+          }
+          
+          console.log('Executing script on tab:', tab.id);
+          
+          // Execute analysis script
+          const results = await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            function: analyzePageCode
+          });
+          
+          console.log('Script execution results:', results);
+          
+          if (!results || results.length === 0) {
+            throw new Error('No results returned from script execution');
+          }
+          
+          const result = results[0];
+          console.log('Analysis result:', result);
+          
+          if (!result.result) {
+            throw new Error('Script executed but returned no data');
+          }
+          
+          displayResults(result.result);
+          
+        } catch (error) {
+          console.error('Analysis error:', error);
+          resultsDiv.innerHTML = `<div class="error"><strong>Error:</strong> ${error.message}<br><br><small>Check the console for details. Try refreshing the page and analyzing again.</small></div>`;
+        } finally {
+          analyzeBtn.disabled = false;
+          analyzeBtn.textContent = 'Analyze Current Page';
+        }
+      });
+      
+      function displayResults(data) {
+        console.log('Displaying results:', data);
+        
+        if (!data) {
+          resultsDiv.innerHTML = '<div class="error">No data received from analysis</div>';
+          return;
+        }
+        
+        if (!data.languages || Object.keys(data.languages).length === 0) {
+          resultsDiv.innerHTML = '<div class="error">No code detected on this page<br><small>This might be a simple page or one with external resources we cannot access.</small></div>';
+          return;
+        }
+        
+        let html = '';
+        
+        // Sort languages by line count (descending)
+        const sortedLangs = Object.entries(data.languages)
+          .sort(([,a], [,b]) => b - a);
+        
+        sortedLangs.forEach(([lang, count]) => {
+          html += `
+            <div class="lang-item">
+              <span class="lang-name">${lang.toUpperCase()}</span>
+              <span class="lang-count">${count.toLocaleString()} LOC</span>
+            </div>
+          `;
+        });
+        
+        html += `
+          <div class="total">
+            Total: ${data.totalLines.toLocaleString()} lines of code
+          </div>
+        `;
+        
+        resultsDiv.innerHTML = html;
+      }
+    });
+
+    // This function will be injected into the page
+    function analyzePageCode() {
+      console.log('analyzePageCode function started');
+      
+      const results = {
+        languages: {},
+        totalLines: 0
+      };
+      
+      function countLines(code) {
+        if (!code || typeof code !== 'string') return 0;
+        const lines = code.split('\n').filter(line => line.trim().length > 0);
+        return lines.length;
+      }
+      
+      function addToResults(lang, lines) {
+        if (lines > 0) {
+          results.languages[lang] = (results.languages[lang] || 0) + lines;
+          results.totalLines += lines;
+          console.log(`Added ${lines} lines of ${lang}`);
+        }
+      }
+      
+      try {
+        // Analyze HTML
+        const htmlContent = document.documentElement.outerHTML;
+        const htmlLines = countLines(htmlContent);
+        console.log(`Found ${htmlLines} lines of HTML`);
+        addToResults('html', htmlLines);
+        
+        // Analyze inline CSS
+        const styleElements = document.querySelectorAll('style');
+        console.log(`Found ${styleElements.length} style elements`);
+        let totalCssLines = 0;
+        styleElements.forEach((style, index) => {
+          const lines = countLines(style.textContent);
+          totalCssLines += lines;
+          console.log(`Style element ${index}: ${lines} lines`);
+        });
+        
+        // Add CSS from style attributes
+        const elementsWithStyle = document.querySelectorAll('[style]');
+        console.log(`Found ${elementsWithStyle.length} elements with style attributes`);
+        elementsWithStyle.forEach(el => {
+          const lines = countLines(el.getAttribute('style'));
+          totalCssLines += lines;
+        });
+        
+        if (totalCssLines > 0) {
+          addToResults('css', totalCssLines);
+        }
+        
+        // Analyze inline JavaScript
+        const scriptElements = document.querySelectorAll('script:not([src])');
+        console.log(`Found ${scriptElements.length} inline script elements`);
+        let totalJsLines = 0;
+        scriptElements.forEach((script, index) => {
+          const lines = countLines(script.textContent);
+          totalJsLines += lines;
+          console.log(`Script element ${index}: ${lines} lines`);
+        });
+        
+        // Add JS from event handlers
+        const elementsWithEvents = document.querySelectorAll('[onclick], [onload], [onchange], [onmouseover]');
+        console.log(`Found ${elementsWithEvents.length} elements with event handlers`);
+        elementsWithEvents.forEach(el => {
+          ['onclick', 'onload', 'onchange', 'onmouseover'].forEach(attr => {
+            const handler = el.getAttribute(attr);
+            if (handler) {
+              totalJsLines += countLines(handler);
+            }
+          });
+        });
+        
+        if (totalJsLines > 0) {
+          addToResults('javascript', totalJsLines);
+        }
+        
+        // Count external resources
+        const externalScripts = document.querySelectorAll('script[src]');
+        const externalStyles = document.querySelectorAll('link[rel="stylesheet"]');
+        
+        console.log(`Found ${externalScripts.length} external scripts`);
+        console.log(`Found ${externalStyles.length} external stylesheets`);
+        
+        // Add estimates for external files
+        externalScripts.forEach((script, index) => {
+          const src = script.getAttribute('src');
+          if (src) {
+            console.log(`External script ${index}: ${src}`);
+            if (src.includes('.ts') || src.includes('typescript')) {
+              addToResults('typescript', 50);
+            } else {
+              addToResults('javascript', 100);
+            }
+          }
+        });
+        
+        externalStyles.forEach((link, index) => {
+          const href = link.getAttribute('href');
+          if (href) {
+            console.log(`External stylesheet ${index}: ${href}`);
+            if (href.includes('.scss') || href.includes('sass')) {
+              addToResults('scss', 75);
+            } else {
+              addToResults('css', 100);
+            }
+          }
+        });
+        
+        console.log('Analysis complete:', results);
+        return results;
+        
+      } catch (error) {
+        console.error('Error in analyzePageCode:', error);
+        return {
+          languages: { error: 1 },
+          totalLines: 0,
+          error: error.message
+        };
+      }
+    }
+  </script>
+</body>
+</html>
